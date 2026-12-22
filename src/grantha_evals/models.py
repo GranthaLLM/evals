@@ -16,6 +16,8 @@ class Model:
     pinned: bool = False
     min_tokens: int = 0
     revision: str | None = None
+    # weight lineage: a judge is refused for candidates of its own family
+    family: str = ""
 
 
 def _key(env, file):
@@ -41,6 +43,7 @@ def load(name, config=ROOT / "models.toml"):
                 pinned=merged.get("pinned", False),
                 min_tokens=merged.get("min_tokens", 0),
                 revision=merged.get("revision"),
+                family=merged["family"],
             )
     raise SystemExit(f"unknown model {name!r}, known: {[m['name'] for m in cfg['model']]}")
 

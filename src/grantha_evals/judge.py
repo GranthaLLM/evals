@@ -47,12 +47,39 @@ def penalty(errors):
     return sum(WEIGHTS[e["severity"]] for e in errors)
 
 
-def run(model, item, with_commentary):
+def mqm(pen):
+    """MQM on [0, 100] computed from the error spans, as in MITRA-Swarm (arXiv 2611.14675)."""
+    return max(0, 100 - pen)
+
+
+def require_independent(judge_model, candidates):
+    """LLM judges favour their own family's output, so such a pairing is refused."""
+    if same := [c.name for c in candidates if c.family == judge_model.family]:
+        raise SystemExit(f"judge {judge_model.name} is of the {judge_model.family!r} family, like {', '.join(same)}: pick another judge")
+
+
+def noise_floor(first, second):
+    """How far two runs of the same system differ, per candidate, over the items parsed in both. A gap between
+    candidates' mean MQM no larger than `diff_of_means` is not distinguishable from rerunning one of them;
+    `mean_abs_diff` is the per-item spread, on a different scale from such a gap."""
+    out = {}
+    for cand, rows in first.items():
+        again = {r["id"]: r["penalty"] for r in second[cand] if r["penalty"] is not None}
+        pairs = [(mqm(r["penalty"]), mqm(again[r["id"]])) for r in rows if r["penalty"] is not None and r["id"] in again]
+        out[cand] = {
+            "n": len(pairs),
+            "mean_abs_diff": round(sum(abs(a - b) for a, b in pairs) / len(pairs), 2) if pairs else None,
+            "diff_of_means": round(abs(sum(a - b for a, b in pairs)) / len(pairs), 2) if pairs else None,
+        }
+    return out
+
+
+def run(model, item, with_commentary, repeat=0):
     if item.get("translation_status") == "failed":
         # the request never produced a translation, which says nothing about the model
         errors, status = None, "failed"
     elif item["english"]:
-        reply = complete(model, prompt(item, with_commentary), max_tokens=MAX_TOKENS)
+        reply = complete(model, prompt(item, with_commentary), max_tokens=MAX_TOKENS, repeat=repeat)
         errors, status = parse(reply.answer), reply.status
     else:
         # nothing to judge: a missing translation is a critical omission by definition
@@ -84,6 +111,7 @@ def compare(rows_by_candidate):
         pens = [r["penalty"] for r in rows if r["id"] in common]
         out[cand] = {
             "mean_penalty": round(sum(pens) / len(pens), 2) if pens else None,
+            "mean_mqm": round(sum(map(mqm, pens)) / len(pens), 2) if pens else None,
             "scored": len(pens),
             "unparsed": sum(r["penalty"] is None for r in rows),
             "per_item": {r["id"]: r["penalty"] for r in rows},

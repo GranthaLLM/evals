@@ -237,21 +237,29 @@ def run_judge_candidates(a):
     judge_model = models.load(a.judge)
     pilot = json.loads((a.items / "pilot_bsb_madhva.json").read_text())
     items = judge.candidate_items(pilot, a.n)
-    translations, judged = {}, {}
-    for cand in a.candidates:
-        cm = models.load(cand)
-        replies = _map(lambda it: complete(cm, translate.prompt(it["sanskrit"]), max_tokens=CANDIDATE_TOKENS), items, a.workers)
-        translations[cand] = tally(r.status for r in replies)
-        for mode, flag in JUDGE_MODES:
-            judged[cand, mode] = _map(lambda p: judge.run(judge_model, {**p[0], "english": p[1].answer, "translation_status": p[1].status}, flag), list(zip(items, replies)), a.workers)
+    candidates = [models.load(c) for c in a.candidates]
+    judge.require_independent(judge_model, candidates)
+    translations, judged, again = {}, {}, {}
+    for cm in candidates:
+        cand = cm.name
+        # the second run translates and judges everything afresh, to measure the noise floor
+        for repeat, scores in enumerate((judged, again)):
+            replies = _map(lambda it: complete(cm, translate.prompt(it["sanskrit"]), max_tokens=CANDIDATE_TOKENS, repeat=repeat), items, a.workers)
+            if not repeat:
+                translations[cand] = tally(r.status for r in replies)
+            for mode, flag in JUDGE_MODES:
+                scores[cand, mode] = _map(lambda p: judge.run(judge_model, {**p[0], "english": p[1].answer, "translation_status": p[1].status}, flag, repeat), list(zip(items, replies)), a.workers)
     out = {"judge": a.judge, "n": len(items)}
     for cand in a.candidates:
         out[cand] = {"translations": translations[cand]}
     for mode, _ in JUDGE_MODES:
         scored = judge.compare({c: judged[c, mode] for c in a.candidates})
+        floor = judge.noise_floor({c: judged[c, mode] for c in a.candidates}, {c: again[c, mode] for c in a.candidates})
         for cand in a.candidates:
-            out[cand][mode] = {**scored[cand], **tally(r["status"] for r in judged[cand, mode])}
-            print(cand, mode, scored[cand]["mean_penalty"], flush=True)
+            # failures of either run count, so that an unmeasured floor keeps the summary partial
+            statuses = [r["status"] for r in judged[cand, mode] + again[cand, mode]]
+            out[cand][mode] = {**scored[cand], "noise_floor": floor[cand], **tally(statuses)}
+            print(cand, mode, scored[cand]["mean_mqm"], "noise", floor[cand]["diff_of_means"], flush=True)
     _save(
         f"judge_candidates_{a.judge}",
         out,

@@ -8,6 +8,7 @@ key_file = "~/.openrouter_key"
 
 [[model]]
 name = "gemma-4-31b"
+family = "gemma"
 id = "google/gemma-4-31b-it"
 # one provider per model, so quantization does not vary between runs
 extra = { provider = { only = ["parasail/fp8"], allow_fallbacks = false } }
@@ -16,6 +17,7 @@ min_tokens = 4000
 
 [[model]]
 name = "gemma-4-26b"
+family = "gemma"
 id = "google/gemma-4-26b-a4b-it"
 extra = { provider = { only = ["parasail/bf16"], allow_fallbacks = false } }
 # Gemma 4 emits its reasoning inline, so the budget must cover it
@@ -23,27 +25,32 @@ min_tokens = 4000
 
 [[model]]
 name = "gemma-3-27b"
+family = "gemma"
 id = "google/gemma-3-27b-it"
 extra = { provider = { only = ["deepinfra/fp8"], allow_fallbacks = false } }
 
 [[model]]
 name = "qwen3.8-27b"
+family = "qwen"
 id = "qwen/qwen3.8-27b"
 extra = { reasoning = { enabled = false }, provider = { only = ["crusoe/bf16"], allow_fallbacks = false } }
 
 [[model]]
 name = "qwen3.5-9b"
+family = "qwen"
 id = "qwen/qwen3.5-9b"
 extra = { reasoning = { enabled = false }, provider = { only = ["deepinfra/bf16"], allow_fallbacks = false } }
 
 # Sarvam-M's base model; Sarvam-M itself is not on OpenRouter
 [[model]]
 name = "mistral-small-3.2"
+family = "mistral"
 id = "mistralai/mistral-small-3.2-24b-instruct"
 extra = { provider = { only = ["parasail/bf16"], allow_fallbacks = false } }
 
 [[model]]
 name = "sarvam-m"
+family = "mistral"
 id = "sarvamai/sarvam-m:featherless-ai"
 base_url = "https://router.huggingface.co/v1"
 key_env = "HF_TOKEN"
@@ -51,6 +58,7 @@ key_file = "~/.cache/huggingface/token"
 
 [[model]]
 name = "bodhan"
+family = "bodhan"
 id = "indic-translate"
 base_url = "https://api.bodhan.ai/v1"
 key_env = "BODHAN_API_KEY"
@@ -61,6 +69,7 @@ extra = { source_language_code = "sa", target_language_code = "en" }
 
 [[model]]
 name = "gpt-oss-120b"
+family = "gpt"
 id = "openai/gpt-oss-120b"
 extra = { reasoning = { effort = "low" }, provider = { only = ["deepinfra/bf16"], allow_fallbacks = false } }
 # reasoning tokens count against max_tokens and starve short answers
@@ -69,6 +78,7 @@ min_tokens = 600
 # served by vllm on the 3090, reached through ssh -L 8000:localhost:8000 <pc>
 [[model]]
 name = "mitra-qwen-9b"
+family = "qwen"
 id = "buddhist-nlp/mitra-qwen35-translate"
 base_url = "http://localhost:8000/v1"
 key_env = "LOCAL_KEY"

@@ -89,9 +89,10 @@ def params(model: Model, max_tokens):
     return {"base_url": model.base_url, "revision": model.revision, **req}
 
 
-def _cache_path(model: Model, path, req):
+def _cache_path(model: Model, path, req, repeat=0):
     revision = [model.revision] if model.revision else []
-    key = [model.base_url, path, req, *revision]
+    rerun = [{"repeat": repeat}] if repeat else []
+    key = [model.base_url, path, req, *revision, *rerun]
     digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
     return CACHE / digest[:2] / f"{digest}.json"
 
@@ -122,11 +123,13 @@ def lookup(model: Model, messages, max_tokens=1024):
     return _read(_cache_path(model, "/chat/completions", _request(model, messages, max_tokens)))
 
 
-def complete(model: Model, messages, max_tokens=1024):
-    """Greedy completion, cached on disk by request so reruns cost nothing. A bad request is a failed Reply, not an exception."""
+def complete(model: Model, messages, max_tokens=1024, repeat=0):
+    """Greedy completion, cached on disk by request so reruns cost nothing. A bad request is a failed Reply, not an exception.
+
+    A non-zero `repeat` asks the same request afresh, to measure run-to-run variation."""
     req = _request(model, messages, max_tokens)
     path = "/chat/completions"
-    cp = _cache_path(model, path, req)
+    cp = _cache_path(model, path, req, repeat)
     hit = _read(cp)
     if hit and hit.status == "ok":
         return hit
