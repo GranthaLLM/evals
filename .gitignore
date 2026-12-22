@@ -3,6 +3,8 @@ __pycache__/
 *.egg-info/
 cache/
 data/
+# third-party data and checkpoints
+downloads/
 results/raw/
 results/partial/
 run*.log

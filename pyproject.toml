@@ -11,10 +11,14 @@ dependencies = [
   "pyarrow>=16",
   "fastembed>=0.4",
   "numpy>=1.26",
+  "bm25s>=0.3",
+  "indic-transliteration>=2.3",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# the ByT5-Sanskrit baseline runs the model on this machine
+local = ["torch>=2.4", "transformers>=4.45"]
 
 [project.scripts]
 grantha-evals = "grantha_evals.cli:main"
