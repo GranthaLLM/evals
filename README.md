@@ -13,10 +13,18 @@ Models live in `models.toml`. Keys come from the env var named there, then the k
 
 ## Run
 
-    grantha-evals sandhi <model> [--per-tag 100]
-    grantha-evals translate <model> [--per-work 10] [--works philosophical/samkhyakarika ...]
+    grantha-evals sandhi <model> [--per-tag N]
+    grantha-evals translate <model> [--per-work N] [--works philosophical/samkhyakarika ...]
+    grantha-evals sandhi-report <model> <model> ...
+    grantha-evals report <model> <model> ...
 
-Sandhi needs SandhiKosh (research use only, not redistributed here): `--data` defaults to `../tokenizer/data/SandhiKosh`. Translation reads `../corpus` by default. Summaries land in `results/`, per-item outputs in `results/raw/` (ignored).
+By default these score the items frozen in `manifest.json` (1221 verses and 600 sandhi words, ids and digests only), so all models see the same set. A run over any other set, or one that would cover less than the stored summary, writes to `results/partial/` (ignored) and leaves `results/` alone.
+
+Reports give paired 95% bootstrap intervals both by item and by cluster (the work for translation, the SandhiKosh sheet for sandhi), next to a baseline that copies the Sanskrit or never splits.
+
+`python tools/rescore_cache.py <rev>` re-scores replies cached on another revision, offline.
+
+Sandhi needs SandhiKosh (research use only, not redistributed here): `--data` defaults to `../tokenizer/data/SandhiKosh`. Translation reads `../corpus` by default. Summaries land in `results/` with a `.meta.json` next to each, per-item outputs in `results/raw/` (ignored).
 
 ## Scoring notes
 
@@ -36,4 +44,8 @@ Sanskrit to English, scored against the reference translation.
 | Qwen3.8-27B | 29.12 | 0.734 |
 | MITRA-Qwen 9B | 27.49 | 0.717 |
 
-Gemma-4-31B leads on both scores, and every paired difference is statistically significant (95% bootstrap interval excludes zero). Dharmamitra's independent arena also favors Gemma at the ~30B dense size. Sandhi and judge summaries are in `results/`. The figure is built by `tools/plot_compare.py`.
+Gemma-4-31B leads on both scores, and every paired difference is statistically significant (95% bootstrap interval excludes zero). Dharmamitra's independent arena also favors Gemma at the ~30B dense size.
+
+The table comes from the older Google and Groq serving, on the 1112 verses every model had a reply for, so it is not like-for-like with runs through OpenRouter. The stored Qwen translate summary (`results/translate_qwen3.8-27b.json`) covers 1118 of the 1221 frozen verses.
+
+Sandhi and judge summaries are in `results/`. The figure is built by `tools/plot_compare.py`.
