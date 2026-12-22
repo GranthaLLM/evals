@@ -1,0 +1,56 @@
+{
+ "n": 1118,
+ "models": {
+  "gemma-4-31b": {
+   "chrf++": 30.08,
+   "ci95": [
+    29.34,
+    30.83
+   ],
+   "ci95_by_work": [
+    25.83,
+    33.28
+   ]
+  },
+  "qwen3.8-27b": {
+   "chrf++": 29.14,
+   "ci95": [
+    28.48,
+    29.76
+   ],
+   "ci95_by_work": [
+    25.34,
+    32.1
+   ]
+  }
+ },
+ "pairwise": {
+  "gemma-4-31b - qwen3.8-27b": {
+   "diff": 0.94,
+   "ci95": [
+    0.55,
+    1.34
+   ],
+   "separable": true,
+   "ci95_by_work": [
+    0.41,
+    1.41
+   ],
+   "separable_by_work": true
+  }
+ },
+ "baselines": {
+  "copy-input": {
+   "chrf++": 0.0,
+   "ci95": [
+    0.0,
+    0.0
+   ],
+   "ci95_by_work": [
+    0.0,
+    0.01
+   ]
+  }
+ },
+ "rescored_from_cache": "7ea2102f0441479f481e7448b4f90336c891c696"
+}

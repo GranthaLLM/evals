@@ -2,6 +2,9 @@
  "model": "bodhan",
  "shots": 5,
  "per_tag": 100,
+ "failed": 0,
+ "truncated": 0,
+ "empty": 0,
  "all": {
   "n": 600,
   "exact": 0.0,
@@ -50,5 +53,6 @@
   "precision": 0.0,
   "recall": 0.0,
   "f1": 0.0
- }
+ },
+ "rescored_from_cache": "7ea2102f0441479f481e7448b4f90336c891c696"
 }

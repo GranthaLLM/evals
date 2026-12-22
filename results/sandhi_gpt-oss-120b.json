@@ -2,53 +2,57 @@
  "model": "gpt-oss-120b",
  "shots": 5,
  "per_tag": 100,
+ "failed": 0,
+ "truncated": 0,
+ "empty": 1,
  "all": {
   "n": 600,
   "exact": 0.2,
-  "precision": 0.5559,
-  "recall": 0.6525,
-  "f1": 0.6003
+  "precision": 0.4902,
+  "recall": 0.6814,
+  "f1": 0.5702
  },
  "ashtadhyayi": {
   "n": 100,
   "exact": 0.11,
-  "precision": 0.3676,
-  "recall": 0.5,
-  "f1": 0.4237
+  "precision": 0.2991,
+  "recall": 0.5714,
+  "f1": 0.3926
  },
  "external": {
   "n": 100,
   "exact": 0.11,
-  "precision": 0.6857,
+  "precision": 0.6372,
   "recall": 0.7273,
-  "f1": 0.7059
+  "f1": 0.6792
  },
  "gita": {
   "n": 100,
   "exact": 0.31,
-  "precision": 0.5401,
-  "recall": 0.6981,
-  "f1": 0.6091
+  "precision": 0.5514,
+  "recall": 0.6711,
+  "f1": 0.6053
  },
  "internal": {
   "n": 100,
   "exact": 0.09,
-  "precision": 0.5938,
+  "precision": 0.5758,
   "recall": 0.57,
-  "f1": 0.5816
+  "f1": 0.5729
  },
  "literature": {
   "n": 100,
   "exact": 0.18,
-  "precision": 0.4672,
-  "recall": 0.6337,
-  "f1": 0.5378
+  "precision": 0.3771,
+  "recall": 0.7295,
+  "f1": 0.4972
  },
  "uoh": {
   "n": 100,
   "exact": 0.4,
-  "precision": 0.7714,
-  "recall": 0.7788,
-  "f1": 0.7751
- }
+  "precision": 0.7381,
+  "recall": 0.8087,
+  "f1": 0.7718
+ },
+ "rescored_from_cache": "7ea2102f0441479f481e7448b4f90336c891c696"
 }

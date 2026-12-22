@@ -1,19 +1,24 @@
 {
  "model": "qwen3.8-27b",
- "per_work": 10,
- "chrf++": 29.81,
- "chrf": 31.65,
+ "per_work": 150,
+ "chrf++": 29.14,
+ "chrf": 31.01,
  "signature": "nrefs:1|case:mixed|eff:yes|nc:6|nw:2|space:no|version:2.6.0",
- "n": 90,
+ "n": 1118,
+ "failed": 0,
+ "truncated": 0,
+ "empty": 0,
  "by_work": {
-  "kumarasambhava": 32.01,
-  "samkhyakarika": 30.62,
-  "sanatsujatiya": 18.17,
-  "sarvadarshanasamgraha": 29.86,
-  "shatakatraya": 28.68,
-  "tarkasamgraha": 38.09,
-  "vidura_niti": 28.05,
-  "vimshatika_trimshika": 29.34,
-  "yaksha_prashna": 23.27
- }
+  "kumarasambhava": 31.7,
+  "samkhyakarika": 36.76,
+  "sanatsujatiya": 18.95,
+  "sarvadarshanasamgraha": 27.98,
+  "shatakatraya": 30.46,
+  "tarkasamgraha": 33.18,
+  "vidura_niti": 26.26,
+  "vimshatika_trimshika": 29.94,
+  "yaksha_prashna": 20.04
+ },
+ "missing": 103,
+ "rescored_from_cache": "7ea2102f0441479f481e7448b4f90336c891c696"
 }
