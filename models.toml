@@ -84,3 +84,136 @@ base_url = "http://localhost:8000/v1"
 key_env = "LOCAL_KEY"
 key_file = "~/.local_key"
 extra = { chat_template_kwargs = { enable_thinking = false }, stop = ["\n#", "# text ="] }
+
+# RunPod serverless vLLM, one endpoint per model (docs/runpod.md). Each entry reads its endpoint id (or full base URL)
+# from endpoint_env, then endpoint_file. `revision` is the Hugging Face commit the endpoint must serve (MODEL_REVISION).
+[profile.runpod]
+base_url = "https://api.runpod.ai/v2/{endpoint}/openai/v1"
+key_env = "RUNPOD_API_KEY"
+key_file = "~/.runpod_key"
+serverless = true
+# requests in flight; keep at or below the endpoint's MAX_CONCURRENCY
+workers = 64
+# seconds for one attempt, and for all retries: a cold worker has to load the weights first
+timeout = 900
+max_wait = 1800
+# used by `estimate` only
+load_seconds = 300
+idle_seconds = 60
+
+# listed serverless rates, https://www.runpod.io/pricing, read 2026-12-23
+[gpu.48gb]
+usd_per_hour = 1.22
+
+[gpu.80gb]
+usd_per_hour = 2.99
+
+# tokens_per_second is an unmeasured guess at batched output throughput, used by `estimate` only
+
+[[model]]
+name = "mitra-qwen-9b-runpod"
+profile = "runpod"
+family = "qwen"
+id = "buddhist-nlp/mitra-qwen35-translate"
+revision = "66869d9b73f5180fa124b4975c52f5033517e101"
+endpoint_env = "RUNPOD_ENDPOINT_MITRA"
+endpoint_file = "~/.runpod_endpoint_mitra"
+extra = { chat_template_kwargs = { enable_thinking = false }, stop = ["\n#", "# text ="] }
+gpu = "48gb"
+tokens_per_second = 600
+
+[[model]]
+name = "qwen3.5-9b-runpod"
+profile = "runpod"
+family = "qwen"
+id = "Qwen/Qwen3.5-9B"
+revision = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+endpoint_env = "RUNPOD_ENDPOINT_QWEN35_9B"
+endpoint_file = "~/.runpod_endpoint_qwen35_9b"
+extra = { chat_template_kwargs = { enable_thinking = false } }
+gpu = "48gb"
+tokens_per_second = 600
+
+[[model]]
+name = "qwen3.8-27b-runpod"
+profile = "runpod"
+family = "qwen"
+id = "Qwen/Qwen3.8-27B"
+revision = "37561816e66b5b9153b1b64c10968c18c1e6f4a0"
+endpoint_env = "RUNPOD_ENDPOINT_QWEN38_27B"
+endpoint_file = "~/.runpod_endpoint_qwen38_27b"
+extra = { chat_template_kwargs = { enable_thinking = false } }
+gpu = "80gb"
+tokens_per_second = 500
+
+[[model]]
+name = "gemma-4-31b-runpod"
+profile = "runpod"
+family = "gemma"
+id = "google/gemma-4-31B-it"
+revision = "842da3794eaa0b77d5f08bae87a17459d91ff475"
+endpoint_env = "RUNPOD_ENDPOINT_GEMMA4_31B"
+endpoint_file = "~/.runpod_endpoint_gemma4_31b"
+extra = { chat_template_kwargs = { enable_thinking = false } }
+gpu = "80gb"
+tokens_per_second = 400
+
+[[model]]
+name = "gemma-4-26b-runpod"
+profile = "runpod"
+family = "gemma"
+id = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+endpoint_env = "RUNPOD_ENDPOINT_GEMMA4_26B"
+endpoint_file = "~/.runpod_endpoint_gemma4_26b"
+extra = { chat_template_kwargs = { enable_thinking = false } }
+gpu = "80gb"
+tokens_per_second = 600
+
+[[model]]
+name = "gemma-3-27b-runpod"
+profile = "runpod"
+family = "gemma"
+id = "google/gemma-3-27b-it"
+revision = "005ad3404e59d6023443cb575daa05336842228a"
+endpoint_env = "RUNPOD_ENDPOINT_GEMMA3_27B"
+endpoint_file = "~/.runpod_endpoint_gemma3_27b"
+gpu = "80gb"
+tokens_per_second = 400
+
+[[model]]
+name = "mistral-small-3.2-runpod"
+profile = "runpod"
+family = "mistral"
+id = "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
+revision = "95a6d26c4bfb886c58daf9d3f7332c857cb27b43"
+endpoint_env = "RUNPOD_ENDPOINT_MISTRAL_SMALL"
+endpoint_file = "~/.runpod_endpoint_mistral_small"
+gpu = "80gb"
+tokens_per_second = 500
+
+[[model]]
+name = "sarvam-m-runpod"
+profile = "runpod"
+family = "mistral"
+id = "sarvamai/sarvam-m"
+revision = "01534a53c46f2788e392dbb3d994e0fa8f04d3fd"
+endpoint_env = "RUNPOD_ENDPOINT_SARVAM_M"
+endpoint_file = "~/.runpod_endpoint_sarvam_m"
+gpu = "80gb"
+tokens_per_second = 500
+
+[[model]]
+name = "gpt-oss-120b-runpod"
+profile = "runpod"
+family = "gpt"
+id = "openai/gpt-oss-120b"
+revision = "b5c939de8f754692c1647ca79fbf85e8c1e70f8a"
+endpoint_env = "RUNPOD_ENDPOINT_GPT_OSS"
+endpoint_file = "~/.runpod_endpoint_gpt_oss"
+extra = { reasoning_effort = "low" }
+# reasoning tokens count against max_tokens and starve short answers
+min_tokens = 600
+reasoning_tokens = 300
+gpu = "80gb"
+tokens_per_second = 500
