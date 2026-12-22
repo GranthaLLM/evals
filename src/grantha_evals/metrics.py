@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from sacrebleu.metrics import CHRF
 
 
@@ -10,3 +12,13 @@ def chrf(hyps, refs):
         "signature": str(plus.get_signature()),
         "n": len(hyps),
     }
+
+
+def bleurt(hyps, refs, checkpoint):
+    """Mean BLEURT, which the Mitrasamgraha paper reports with the BLEURT-20 checkpoint."""
+    try:
+        from bleurt import score
+    except ImportError:
+        raise SystemExit("BLEURT is not installed: see the README") from None
+    scores = score.BleurtScorer(str(checkpoint)).score(references=refs, candidates=hyps)
+    return {"bleurt": round(sum(scores) / len(scores), 4), "bleurt_checkpoint": Path(checkpoint).name}
