@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# third-party data and checkpoints, never committed
+DOWNLOADS = ROOT / "downloads"
 
 
 @dataclass(frozen=True)
