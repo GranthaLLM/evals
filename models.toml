@@ -1,4 +1,5 @@
 # Keys come from the env var named here, then the key file.
+# An optional per-model `revision` enters the cache key: bump it when the served weights change under the same id.
 
 [defaults]
 base_url = "https://openrouter.ai/api/v1"
@@ -7,43 +8,39 @@ key_file = "~/.openrouter_key"
 
 [[model]]
 name = "gemma-4-31b"
-id = "gemma-4-31b-it"
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-key_env = "GOOGLE_API_KEY"
-key_file = "~/.google_key"
+id = "google/gemma-4-31b-it"
+# one provider per model, so quantization does not vary between runs
+extra = { provider = { only = ["parasail/fp8"], allow_fallbacks = false } }
 # Gemma 4 emits its reasoning inline, so the budget must cover it
 min_tokens = 4000
 
 [[model]]
 name = "gemma-4-26b"
-id = "gemma-4-26b-a4b-it"
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-key_env = "GOOGLE_API_KEY"
-key_file = "~/.google_key"
+id = "google/gemma-4-26b-a4b-it"
+extra = { provider = { only = ["parasail/bf16"], allow_fallbacks = false } }
 # Gemma 4 emits its reasoning inline, so the budget must cover it
 min_tokens = 4000
 
 [[model]]
 name = "gemma-3-27b"
 id = "google/gemma-3-27b-it"
+extra = { provider = { only = ["deepinfra/fp8"], allow_fallbacks = false } }
 
 [[model]]
 name = "qwen3.8-27b"
 id = "qwen/qwen3.8-27b"
-base_url = "https://api.groq.com/openai/v1"
-key_env = "GROQ_API_KEY"
-key_file = "~/.groq_key"
-extra = { reasoning_effort = "none" }
+extra = { reasoning = { enabled = false }, provider = { only = ["crusoe/bf16"], allow_fallbacks = false } }
 
 [[model]]
 name = "qwen3.5-9b"
 id = "qwen/qwen3.5-9b"
-extra = { reasoning = { enabled = false } }
+extra = { reasoning = { enabled = false }, provider = { only = ["deepinfra/bf16"], allow_fallbacks = false } }
 
 # Sarvam-M's base model; Sarvam-M itself is not on OpenRouter
 [[model]]
 name = "mistral-small-3.2"
 id = "mistralai/mistral-small-3.2-24b-instruct"
+extra = { provider = { only = ["parasail/bf16"], allow_fallbacks = false } }
 
 [[model]]
 name = "sarvam-m"
@@ -65,10 +62,7 @@ extra = { source_language_code = "sa", target_language_code = "en" }
 [[model]]
 name = "gpt-oss-120b"
 id = "openai/gpt-oss-120b"
-base_url = "https://api.groq.com/openai/v1"
-key_env = "GROQ_API_KEY"
-key_file = "~/.groq_key"
-extra = { reasoning_effort = "low" }
+extra = { reasoning = { effort = "low" }, provider = { only = ["deepinfra/bf16"], allow_fallbacks = false } }
 # reasoning tokens count against max_tokens and starve short answers
 min_tokens = 600
 
@@ -79,4 +73,4 @@ id = "buddhist-nlp/mitra-qwen35-translate"
 base_url = "http://localhost:8000/v1"
 key_env = "LOCAL_KEY"
 key_file = "~/.local_key"
-extra = { chat_template_kwargs = { enable_thinking = false }, max_tokens = 200, stop = ["\n#", "# text ="] }
+extra = { chat_template_kwargs = { enable_thinking = false }, stop = ["\n#", "# text ="] }
