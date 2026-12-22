@@ -3,6 +3,8 @@ import json
 import random
 from pathlib import Path
 
+from indic_transliteration import sanscript
+
 PILOT_WORKS = [
     "sahitya/vidura_niti",
     "sahitya/sanatsujatiya",
@@ -46,5 +48,15 @@ def select(corpus_dir, works, per_work, seed=0):
     return items
 
 
-def prompt(sanskrit):
-    return [{"role": "user", "content": INSTRUCTION + sanskrit}]
+def prompt(sanskrit, shots=()):
+    """Without `shots` this is byte for byte the zero-shot request, so its cached replies stay valid."""
+    if not shots:
+        return [{"role": "user", "content": INSTRUCTION + sanskrit}]
+    # examples are shown in the script of the question
+    devanagari = any("\u0900" <= c <= "\u097f" for c in sanskrit)
+    examples = "".join(
+        f"Sanskrit: {sanscript.transliterate(s['sanskrit'], sanscript.IAST, sanscript.DEVANAGARI) if devanagari else s['sanskrit']}\n"
+        f"English: {s['english']}\n\n"
+        for s in shots
+    )
+    return [{"role": "user", "content": f"{INSTRUCTION}{examples}Sanskrit: {sanskrit}\nEnglish:"}]
