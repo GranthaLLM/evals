@@ -41,8 +41,25 @@ def test_request_failure_stops_at_the_deadline(monkeypatch):
         raise httpx.ConnectError("no")
 
     monkeypatch.setattr(httpx, "post", refuse)
-    monkeypatch.setattr(client, "MAX_WAIT", 0.5)
-    assert client.complete(MODEL, MESSAGES).status == "failed"
+    assert client.complete(Model("m", "id", "http://x", "k", max_wait=0.5), MESSAGES).status == "failed"
+
+
+@pytest.mark.parametrize("ready,sent", [(True, ["hi", "q", "r"]), (False, ["hi"])])
+def test_serverless_warms_up_once_and_only_on_a_miss(monkeypatch, ready, sent):
+    model = Model("m", "id", f"http://{ready}", "k", serverless=True)
+    seen = []
+
+    def post(m, path, body):
+        seen.append(body["messages"][0]["content"])
+        if not ready:
+            raise RuntimeError("cold")
+        return {"choices": [{"message": {"content": "a"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(client, "_post", post)
+    for q in ("q", "r", "q"):
+        client.complete(model, [{"role": "user", "content": q}])
+    assert seen == sent
+    assert client.params(model, 1)["base_url"] == "runpod-serverless"
 
 
 def test_old_entries_and_revision(monkeypatch):

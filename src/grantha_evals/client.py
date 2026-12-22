@@ -1,9 +1,11 @@
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -50,7 +52,7 @@ def tally(statuses):
 
 
 def _post(model, path, body):
-    deadline = time.monotonic() + MAX_WAIT
+    deadline = time.monotonic() + model.max_wait
     delay = 2.0
     while True:
         wait = delay
@@ -59,7 +61,7 @@ def _post(model, path, body):
                 model.base_url + path,
                 json=body,
                 headers={"Authorization": f"Bearer {model.key}"},
-                timeout=min(300, deadline - time.monotonic()),
+                timeout=min(model.timeout, deadline - time.monotonic()),
             )
         except httpx.TransportError as e:
             error = repr(e)
@@ -72,7 +74,7 @@ def _post(model, path, body):
             if hint := RETRY_AFTER.search(r.text):
                 wait = float(hint.group(1)) + 1
         if time.monotonic() + wait >= deadline:
-            raise RuntimeError(f"gave up after {MAX_WAIT}s of retries: {error}")
+            raise RuntimeError(f"gave up after {model.max_wait}s of retries: {error}")
         time.sleep(wait)
         delay = min(delay * 2, 60)
 
@@ -86,7 +88,9 @@ def params(model: Model, max_tokens):
     """The resolved request without its messages, for run metadata."""
     req = _request(model, [], max_tokens)
     del req["messages"]
-    return {"base_url": model.base_url, "revision": model.revision, **req}
+    # run metadata is committed, and an endpoint id means nothing to anyone else
+    base_url = "runpod-serverless" if model.serverless else model.base_url
+    return {"base_url": base_url, "revision": model.revision, **req}
 
 
 def _cache_path(model: Model, path, req, repeat=0):
@@ -118,6 +122,27 @@ def _parse(data):
     return Reply(THINK.sub("", raw).strip(), choice.get("finish_reason"), data.get("usage"), raw)
 
 
+_warming = threading.Lock()
+# base_url to why it never became ready, None once it has answered
+_warmed = {}
+
+
+def _warm_up(model):
+    """Blocks until a scale-to-zero endpoint answers, so that a cold worker is sent one job, not the whole batch.
+
+    Called only on a cache miss: a fully cached run must not start a worker."""
+    with _warming:
+        if model.base_url not in _warmed:
+            print(f"{model.name}: waiting for a worker", file=sys.stderr)
+            try:
+                hello = _request(model, [{"role": "user", "content": "hi"}], 1)
+                _warmed[model.base_url] = _parse(_post(model, "/chat/completions", hello)).error
+            except (RuntimeError, httpx.HTTPError, ValueError) as e:
+                _warmed[model.base_url] = str(e)
+        if error := _warmed[model.base_url]:
+            raise RuntimeError(f"endpoint not ready: {error}")
+
+
 def lookup(model: Model, messages, max_tokens=1024):
     """The stored attempt for this request, or None if it was never tried."""
     return _read(_cache_path(model, "/chat/completions", _request(model, messages, max_tokens)))
@@ -134,6 +159,8 @@ def complete(model: Model, messages, max_tokens=1024, repeat=0):
     if hit and hit.status == "ok":
         return hit
     try:
+        if model.serverless:
+            _warm_up(model)
         reply = _parse(_post(model, path, req))
     except (RuntimeError, httpx.HTTPError, ValueError) as e:
         reply = Reply(error=str(e))

@@ -103,7 +103,7 @@ def test_a_judge_of_the_candidates_family_is_refused():
 
 
 def test_every_configured_model_declares_a_family(monkeypatch):
-    monkeypatch.setattr(models, "_key", lambda env, file: "k")
+    monkeypatch.setattr(models, "_secret", lambda what, env, file: "k")
     assert all(models.load(n).family for n in models.names())
 
 
