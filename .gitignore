@@ -4,4 +4,5 @@ __pycache__/
 cache/
 data/
 results/raw/
+results/partial/
 run*.log

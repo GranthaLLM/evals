@@ -1,15 +1,24 @@
 import argparse
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 
-from . import judge, metrics, models, report, sandhi, similarity, translate
-from .client import cached, complete
+from . import judge, manifest, metrics, models, report, sandhi, similarity, translate
+from .client import complete, lookup, params, tally
 from .models import ROOT
 
 DEFAULT_CORPUS = ROOT.parent / "corpus"
 DEFAULT_SANDHIKOSH = ROOT.parent / "tokenizer" / "data" / "SandhiKosh"
 OUT = ROOT / "results"
+SANDHI_TOKENS = 48
+TRANSLATE_TOKENS = 1024
+CANDIDATE_TOKENS = 1500
+CANDIDATE_ITEMS = 30
+# per work when `translate --works` names a subset without --per-work
+PILOT_PER_WORK = 10
+JUDGE_MODES = (("without_commentary", False), ("with_commentary", True))
 
 
 def _map(fn, xs, workers):
@@ -17,66 +26,197 @@ def _map(fn, xs, workers):
         return list(ex.map(fn, xs))
 
 
-def run_sandhi(a):
-    model = models.load(a.model)
-    demos, test = sandhi.split_demos_and_test(sandhi.load(a.data), a.per_tag)
-
-    def one(item):
-        reply = complete(model, sandhi.prompt(demos, item.word), max_tokens=48)
-        pred = sandhi.parse(reply)
-        return {"tag": item.tag, "word": item.word, "gold": list(item.parts), "pred": list(pred), **sandhi.score_one(item, pred)}
-
-    rows = _map(one, test, a.workers)
-    OUT.mkdir(exist_ok=True)
-    (OUT / "raw").mkdir(exist_ok=True)
-    (OUT / "raw" / f"sandhi_{a.model}.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
-    summary = {"model": a.model, "shots": sandhi.SHOTS, "per_tag": a.per_tag, **sandhi.aggregate(rows)}
-    (OUT / f"sandhi_{a.model}.json").write_text(json.dumps(summary, indent=1))
-    print(json.dumps(summary["all"]), a.model)
+def _scored(summary):
+    """How many items a summary actually scored, per compared model or judge mode."""
+    modes = [mode for mode, _ in JUDGE_MODES]
+    if "judge" in summary:
+        return {(c, mode): v[mode]["scored"] for c, v in summary.items() if isinstance(v, dict) for mode in modes}
+    if modes[0] in summary:
+        return {mode: summary[mode]["n_clean"] + summary[mode]["n_planted"] for mode in modes}
+    n = summary.get("n", summary.get("all", {}).get("n", 0))
+    if "models" in summary:
+        return {m: n - v.get("failed", 0) for m, v in summary["models"].items()}
+    return {"": n - summary.get("failed", 0)}
 
 
-def run_translate(a):
-    model = models.load(a.model)
-    works = a.works or translate.PILOT_WORKS
-    items = translate.select(a.corpus, works, a.per_work)
+def _failed(tallies):
+    """Failed requests anywhere in a summary."""
+    if not isinstance(tallies, dict):
+        return 0
+    return tallies.get("failed", 0) + sum(_failed(v) for v in tallies.values())
 
-    def one(item):
-        return complete(model, translate.prompt(item["sanskrit"]), max_tokens=1024)
 
-    hyps = _map(one, items, a.workers)
-    (OUT / "raw").mkdir(parents=True, exist_ok=True)
-    (OUT / "raw" / f"translate_{a.model}.jsonl").write_text(
-        "\n".join(json.dumps({"id": i["id"], "work": i["work"], "hyp": h}, ensure_ascii=False) for i, h in zip(items, hyps))
-    )
+def _destination(name, summary, item_ids, full):
+    """results/, unless this run is a subset, had a failed request, or would replace a summary that covers more;
+    then results/partial/."""
+    full = full and not _failed(summary)
+    old_path = OUT / f"{name}.json"
+    if full and old_path.exists():
+        new, old = _scored(summary), _scored(json.loads(old_path.read_text()))
+        full = all(new.get(k, -1) >= v for k, v in old.items())
+        meta_path = OUT / f"{name}.meta.json"
+        # judge scores are only comparable over the same items; the other evals are pinned by manifest.json
+        if name.startswith("judge") and meta_path.exists():
+            full = full and set(json.loads(meta_path.read_text())["item_ids"]) <= set(item_ids)
+    return OUT if full else OUT / "partial"
+
+
+def _save(name, summary, *, item_ids, prompt, request, full, corpus=None, rows=None, extra=None):
+    """Write a summary and, next to it, what it was computed from. `rows` are per-item outputs, kept out of git."""
+    out = _destination(name, summary, item_ids, full)
+    meta = {
+        "date": datetime.now(UTC).isoformat(timespec="seconds"),
+        "corpus_commit": manifest.commit(corpus) if corpus else None,
+        "request": request,
+        "prompt": prompt,
+        **(extra or {}),
+        "item_ids": item_ids,
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{name}.json").write_text(json.dumps(summary, indent=1))
+    (out / f"{name}.meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
+    if rows is not None:
+        (out / "raw").mkdir(exist_ok=True)
+        (out / "raw" / f"{name}.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+    if out != OUT:
+        print(f"partial run: wrote {out / name}.json, left results/ as it was", file=sys.stderr)
+
+
+def _judge_prompts():
+    blank = {k: f"{{{k}}}" for k in ("sanskrit", "english", "gretil_bhashya_iast", "dipika_iast")}
+    return {mode: judge.prompt(blank, flag) for mode, flag in JUDGE_MODES}
+
+
+def _sandhi_split(data, per_tag):
+    """The frozen (demos, test), or a fresh sample when `per_tag` asks for one."""
+    return manifest.sandhi_items(data) if per_tag is None else sandhi.split_demos_and_test(data, per_tag)
+
+
+def _sandhi_provenance(data, demos, test):
+    """Ids and a blank prompt, so that no SandhiKosh text lands in a committed file."""
+    ids = manifest.sandhi_ids(data)
+    item_ids = [ids[id(i)] for i in test]
+    return {
+        "item_ids": item_ids,
+        "prompt": sandhi.prompt([], "{word}"),
+        "extra": {"demo_ids": [ids[id(i)] for i in demos]},
+        "full": item_ids == manifest.load()["sandhi"]["ids"],
+    }
+
+
+def _verses(corpus, per_work=None, works=None):
+    """The frozen verses, or a fresh sample when `works` or `per_work` asks for one."""
+    if per_work is None and not works:
+        return manifest.translate_items(corpus)
+    return translate.select(corpus, works or translate.PILOT_WORKS, PILOT_PER_WORK if per_work is None else per_work)
+
+
+def _is_frozen_verses(ids):
+    return sorted(ids) == sorted(manifest.load()["translate"]["ids"])
+
+
+def sandhi_row(item, reply):
+    pred = sandhi.parse(reply.answer)
+    return {"tag": item.tag, "word": item.word, "gold": list(item.parts), "pred": list(pred), "status": reply.status, **sandhi.score_one(item, pred)}
+
+
+def sandhi_summary(model, per_tag, rows):
+    return {"model": model, "shots": sandhi.SHOTS, "per_tag": per_tag, **tally(r["status"] for r in rows), **sandhi.aggregate(rows)}
+
+
+def translate_summary(model, per_work, items, replies):
+    hyps = [r.answer for r in replies]
     refs = [i["english"] for i in items]
-    summary = {"model": a.model, "per_work": a.per_work, **metrics.chrf(hyps, refs)}
+    summary = {"model": model, "per_work": per_work, **metrics.chrf(hyps, refs), **tally(r.status for r in replies)}
     by = {}
     for w in sorted({i["work"] for i in items}):
         idx = [k for k, i in enumerate(items) if i["work"] == w]
         by[w] = metrics.chrf([hyps[k] for k in idx], [refs[k] for k in idx])["chrf++"]
     summary["by_work"] = by
-    (OUT / f"translate_{a.model}.json").write_text(json.dumps(summary, indent=1))
-    print(json.dumps({k: summary[k] for k in ("chrf++", "chrf", "n")}), a.model)
+    return summary
 
 
-def run_report(a):
-    out = report.bootstrap(a.models, a.corpus, a.per_work)
-    (OUT / "translate_report.json").write_text(json.dumps(out, indent=1))
+def run_sandhi(a):
+    model = models.load(a.model)
+    data = sandhi.load(a.data)
+    demos, test = _sandhi_split(data, a.per_tag)
+
+    def one(item):
+        return sandhi_row(item, complete(model, sandhi.prompt(demos, item.word), max_tokens=SANDHI_TOKENS))
+
+    rows = _map(one, test, a.workers)
+    summary = sandhi_summary(a.model, manifest.PER_TAG if a.per_tag is None else a.per_tag, rows)
+    _save(f"sandhi_{a.model}", summary, **_sandhi_provenance(data, demos, test), request=params(model, SANDHI_TOKENS), rows=rows)
+    print(json.dumps(summary["all"]), a.model)
+
+
+def run_sandhi_report(a):
+    loaded = [models.load(m) for m in a.models]
+    data = sandhi.load(a.data)
+    demos, test = _sandhi_split(data, a.per_tag)
+    replies = {m.name: [lookup(m, sandhi.prompt(demos, i.word), SANDHI_TOKENS) for i in test] for m in loaded}
+    shared = [k for k in range(len(test)) if all(r[k] is not None for r in replies.values())]
+    items = [test[k] for k in shared]
+    out = sandhi.compare(items, {m: [sandhi.parse(r[k].answer) for k in shared] for m, r in replies.items()})
+    for m, r in replies.items():
+        out["models"][m] = tally(r[k].status for k in shared)
+    _save("sandhi_report", out, **_sandhi_provenance(data, demos, items), request={m.name: params(m, SANDHI_TOKENS) for m in loaded})
     print(json.dumps(out, indent=1))
 
 
+def run_translate(a):
+    model = models.load(a.model)
+    items = _verses(a.corpus, a.per_work, a.works)
+
+    def one(item):
+        return complete(model, translate.prompt(item["sanskrit"]), max_tokens=TRANSLATE_TOKENS)
+
+    replies = _map(one, items, a.workers)
+    frozen = a.per_work is None and not a.works
+    per_work = manifest.PER_WORK if frozen else PILOT_PER_WORK if a.per_work is None else a.per_work
+    summary = translate_summary(a.model, per_work, items, replies)
+    ids = [i["id"] for i in items]
+    _save(
+        f"translate_{a.model}",
+        summary,
+        item_ids=ids,
+        prompt=translate.prompt("{sanskrit}"),
+        request=params(model, TRANSLATE_TOKENS),
+        full=_is_frozen_verses(ids),
+        corpus=a.corpus,
+        rows=[{"id": i["id"], "work": i["work"], "hyp": r.answer, "status": r.status} for i, r in zip(items, replies)],
+    )
+    print(json.dumps({k: summary[k] for k in ("chrf++", "chrf", "n")}), a.model)
+
+
+def _save_comparison(name, a, out, ids):
+    _save(
+        name,
+        out,
+        item_ids=ids,
+        prompt=translate.prompt("{sanskrit}"),
+        request={m: params(models.load(m), TRANSLATE_TOKENS) for m in a.models},
+        full=_is_frozen_verses(ids),
+        corpus=a.corpus,
+    )
+    print(json.dumps(out, indent=1))
+
+
+def run_report(a):
+    _save_comparison("translate_report", a, *report.report(a.models, _verses(a.corpus, a.per_work)))
+
+
 def run_progress(a):
-    items = translate.select(a.corpus, translate.PILOT_WORKS, a.per_work)
+    items = _verses(a.corpus, a.per_work)
     for name in a.models:
         m = models.load(name)
-        done = sum(cached(m, translate.prompt(i["sanskrit"])) is not None for i in items)
+        replies = [lookup(m, translate.prompt(i["sanskrit"]), TRANSLATE_TOKENS) for i in items]
+        done = sum(r is not None and r.status == "ok" for r in replies)
         print(f"{name}: {done}/{len(items)} ({100 * done // len(items)}%)")
 
 
 def run_similarity(a):
-    out = similarity.bootstrap(a.models, a.corpus, a.per_work)
-    (OUT / "similarity_report.json").write_text(json.dumps(out, indent=1))
-    print(json.dumps(out, indent=1))
+    _save_comparison("similarity_report", a, *similarity.report(a.models, _verses(a.corpus, a.per_work)))
 
 
 def run_judge(a):
@@ -84,12 +224,12 @@ def run_judge(a):
     items = json.loads((a.items / "test_items.json").read_text())
     key = json.loads((a.items / "test_key.json").read_text())
     out = {"model": a.model}
-    for mode, flag in (("without_commentary", False), ("with_commentary", True)):
+    for mode, flag in JUDGE_MODES:
         rows = _map(lambda it: judge.run(model, it, flag), items, a.workers)
-        out[mode] = judge.planted_check(rows, key)
+        out[mode] = {**judge.planted_check(rows, key), **tally(r["status"] for r in rows)}
         (OUT / "raw").mkdir(parents=True, exist_ok=True)
         (OUT / "raw" / f"judge_{a.model}_{mode}.json").write_text(json.dumps(rows, ensure_ascii=False))
-    (OUT / f"judge_{a.model}.json").write_text(json.dumps(out, indent=1))
+    _save(f"judge_{a.model}", out, item_ids=[i["id"] for i in items], prompt=_judge_prompts(), request=params(model, judge.MAX_TOKENS), full=True)
     print(json.dumps(out, indent=1))
 
 
@@ -97,18 +237,29 @@ def run_judge_candidates(a):
     judge_model = models.load(a.judge)
     pilot = json.loads((a.items / "pilot_bsb_madhva.json").read_text())
     items = judge.candidate_items(pilot, a.n)
-    out = {"judge": a.judge, "n": len(items)}
+    translations, judged = {}, {}
     for cand in a.candidates:
         cm = models.load(cand)
-        hyps = _map(lambda it: complete(cm, translate.prompt(it["sanskrit"]), max_tokens=1500), items, a.workers)
-        scored = {}
-        for mode, flag in (("without_commentary", False), ("with_commentary", True)):
-            rows = _map(lambda p: judge.run(judge_model, {**p[0], "english": p[1]}, flag), list(zip(items, hyps)), a.workers)
-            pens = [r["penalty"] for r in rows if r["penalty"] is not None]
-            scored[mode] = {"mean_penalty": round(sum(pens) / max(len(pens), 1), 2), "scored": len(pens), "per_item": {r["id"]: r["penalty"] for r in rows}}
-        out[cand] = scored
-        print(cand, {m: scored[m]["mean_penalty"] for m in scored}, flush=True)
-    (OUT / f"judge_candidates_{a.judge}.json").write_text(json.dumps(out, indent=1))
+        replies = _map(lambda it: complete(cm, translate.prompt(it["sanskrit"]), max_tokens=CANDIDATE_TOKENS), items, a.workers)
+        translations[cand] = tally(r.status for r in replies)
+        for mode, flag in JUDGE_MODES:
+            judged[cand, mode] = _map(lambda p: judge.run(judge_model, {**p[0], "english": p[1].answer, "translation_status": p[1].status}, flag), list(zip(items, replies)), a.workers)
+    out = {"judge": a.judge, "n": len(items)}
+    for cand in a.candidates:
+        out[cand] = {"translations": translations[cand]}
+    for mode, _ in JUDGE_MODES:
+        scored = judge.compare({c: judged[c, mode] for c in a.candidates})
+        for cand in a.candidates:
+            out[cand][mode] = {**scored[cand], **tally(r["status"] for r in judged[cand, mode])}
+            print(cand, mode, scored[cand]["mean_penalty"], flush=True)
+    _save(
+        f"judge_candidates_{a.judge}",
+        out,
+        item_ids=[i["id"] for i in items],
+        prompt={"translate": translate.prompt("{sanskrit}"), **_judge_prompts()},
+        request={"judge": params(judge_model, judge.MAX_TOKENS), **{c: params(models.load(c), CANDIDATE_TOKENS) for c in a.candidates}},
+        full=a.n == CANDIDATE_ITEMS,
+    )
 
 
 def main():
@@ -117,25 +268,30 @@ def main():
     s = sub.add_parser("sandhi")
     s.add_argument("model", choices=models.names())
     s.add_argument("--data", type=Path, default=DEFAULT_SANDHIKOSH)
-    s.add_argument("--per-tag", type=int, default=100)
+    s.add_argument("--per-tag", type=int, help="score a fresh sample instead of manifest.json")
     s.add_argument("--workers", type=int, default=8)
     s.set_defaults(fn=run_sandhi)
+    sr = sub.add_parser("sandhi-report")
+    sr.add_argument("models", nargs="+", choices=models.names())
+    sr.add_argument("--data", type=Path, default=DEFAULT_SANDHIKOSH)
+    sr.add_argument("--per-tag", type=int)
+    sr.set_defaults(fn=run_sandhi_report)
     t = sub.add_parser("translate")
     t.add_argument("model", choices=models.names())
     t.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
     t.add_argument("--works", nargs="*")
-    t.add_argument("--per-work", type=int, default=10)
+    t.add_argument("--per-work", type=int, help="score a fresh sample instead of manifest.json")
     t.add_argument("--workers", type=int, default=8)
     t.set_defaults(fn=run_translate)
     r = sub.add_parser("report")
     r.add_argument("models", nargs="+", choices=models.names())
     r.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
-    r.add_argument("--per-work", type=int, default=150)
+    r.add_argument("--per-work", type=int)
     r.set_defaults(fn=run_report)
     q = sub.add_parser("similarity")
     q.add_argument("models", nargs="+", choices=models.names())
     q.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
-    q.add_argument("--per-work", type=int, default=150)
+    q.add_argument("--per-work", type=int)
     q.set_defaults(fn=run_similarity)
     j = sub.add_parser("judge")
     j.add_argument("model", choices=models.names())
@@ -145,14 +301,14 @@ def main():
     c = sub.add_parser("judge-candidates")
     c.add_argument("judge", choices=models.names())
     c.add_argument("candidates", nargs="+", choices=models.names())
-    c.add_argument("--n", type=int, default=30)
+    c.add_argument("--n", type=int, default=CANDIDATE_ITEMS)
     c.add_argument("--items", type=Path, default=ROOT.parent / "judge")
     c.add_argument("--workers", type=int, default=2)
     c.set_defaults(fn=run_judge_candidates)
     g = sub.add_parser("progress")
     g.add_argument("models", nargs="+", choices=models.names())
     g.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
-    g.add_argument("--per-work", type=int, default=150)
+    g.add_argument("--per-work", type=int)
     g.set_defaults(fn=run_progress)
     a = ap.parse_args()
     a.fn(a)

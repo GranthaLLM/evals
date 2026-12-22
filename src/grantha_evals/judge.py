@@ -7,6 +7,7 @@ from .client import complete
 WEIGHTS = {"minor": 1, "major": 5, "critical": 25}
 CATEGORIES = "accuracy, omission, addition, terminology, fluency, other"
 COMMENTARY_CHARS = 8000
+MAX_TOKENS = 1500
 SYSTEM = (
     "You are a strict annotator of Sanskrit to English translation quality, following the MQM framework. "
     "Find every error in the English translation of the Sanskrit source. For each error give the offending English span, "
@@ -47,8 +48,16 @@ def penalty(errors):
 
 
 def run(model, item, with_commentary):
-    errors = parse(complete(model, prompt(item, with_commentary), max_tokens=1500))
-    return {"id": item["id"], "errors": errors, "penalty": None if errors is None else penalty(errors)}
+    if item.get("translation_status") == "failed":
+        # the request never produced a translation, which says nothing about the model
+        errors, status = None, "failed"
+    elif item["english"]:
+        reply = complete(model, prompt(item, with_commentary), max_tokens=MAX_TOKENS)
+        errors, status = parse(reply.answer), reply.status
+    else:
+        # nothing to judge: a missing translation is a critical omission by definition
+        errors, status = [{"category": "omission", "severity": "critical"}], "ok"
+    return {"id": item["id"], "status": status, "errors": errors, "penalty": None if errors is None else penalty(errors)}
 
 
 def planted_check(rows, key):
