@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import judge, manifest, metrics, models, report, sandhi, similarity, translate
-from .client import complete, lookup, params, tally
+from . import byt5, judge, manifest, metrics, mitrasamgraha, models, report, retrieval, sandhi, similarity, translate
+from .client import Reply, complete, lookup, params, tally
 from .models import ROOT
 
 DEFAULT_CORPUS = ROOT.parent / "corpus"
@@ -150,6 +150,18 @@ def run_sandhi(a):
     print(json.dumps(summary["all"]), a.model)
 
 
+def run_sandhi_byt5(a):
+    data = sandhi.load(a.data)
+    demos, test = _sandhi_split(data, a.per_tag)
+    preds = byt5.split([i.word for i in test], a.batch_size)
+    rows = [sandhi_row(i, Reply(" + ".join(p), "stop")) for i, p in zip(test, preds)]
+    summary = sandhi_summary(byt5.NAME, manifest.PER_TAG if a.per_tag is None else a.per_tag, rows)
+    # zero-shot: the demos are only held out, so the items match the other models'
+    provenance = {**_sandhi_provenance(data, demos, test), "prompt": byt5.PREFIX + "{iast_word}"}
+    _save(f"sandhi_{byt5.NAME}", summary, **provenance, request={"model": byt5.MODEL, "revision": byt5.REVISION}, rows=rows)
+    print(json.dumps(summary["all"]), byt5.NAME)
+
+
 def run_sandhi_report(a):
     loaded = [models.load(m) for m in a.models]
     data = sandhi.load(a.data)
@@ -164,29 +176,72 @@ def run_sandhi_report(a):
     print(json.dumps(out, indent=1))
 
 
-def run_translate(a):
-    model = models.load(a.model)
-    items = _verses(a.corpus, a.per_work, a.works)
-
-    def one(item):
-        return complete(model, translate.prompt(item["sanskrit"]), max_tokens=TRANSLATE_TOKENS)
-
-    replies = _map(one, items, a.workers)
+def _translate_items(a):
+    """(items, per_work) of the chosen dataset."""
+    if a.dataset == "mitrasamgraha":
+        if a.works:
+            raise SystemExit("--works selects corpus works, not Mitrasamgraha files")
+        items = mitrasamgraha.load(mitrasamgraha.TEST)
+        return (items if a.per_work is None else mitrasamgraha.sample(items, a.per_work)), a.per_work
     frozen = a.per_work is None and not a.works
     per_work = manifest.PER_WORK if frozen else PILOT_PER_WORK if a.per_work is None else a.per_work
+    return _verses(a.corpus, a.per_work, a.works), per_work
+
+
+def _retrieval(a, items):
+    """(shots per item, provenance), from a pool screened against the frozen verses and the items being scored."""
+    pairs = mitrasamgraha.load(a.pairs)
+    clean = retrieval.screen(pairs, manifest.translate_items(a.corpus) + items)
+    find = retrieval.retriever(clean)
+    ours = a.pairs.resolve().is_relative_to(mitrasamgraha.ROOT_DIR)
+    provenance = {
+        "shots": a.shots,
+        # no local paths in a committed file
+        "pairs": str(a.pairs.resolve().relative_to(mitrasamgraha.ROOT_DIR)) if ours else a.pairs.name,
+        "pairs_commit": mitrasamgraha.COMMIT if ours else None,
+        "pool": len(clean),
+        "screened_out": len(pairs) - len(clean),
+        "overlap": retrieval.OVERLAP,
+        "run": retrieval.RUN,
+    }
+    return [find(i["sanskrit"], a.shots) for i in items], provenance
+
+
+def run_translate(a):
+    model = models.load(a.model)
+    items, per_work = _translate_items(a)
+    name, extra = f"translate_{a.model}", {}
+    if a.dataset == "mitrasamgraha":
+        name, extra = f"{name}_mitrasamgraha", {"dataset_commit": mitrasamgraha.COMMIT}
+    shots = [()] * len(items)
+    if a.shots:
+        shots, extra["retrieval"] = _retrieval(a, items)
+        name = f"{name}_rag{a.shots}"
+
+    def one(job):
+        item, examples = job
+        return complete(model, translate.prompt(item["sanskrit"], examples), max_tokens=TRANSLATE_TOKENS)
+
+    replies = _map(one, list(zip(items, shots)), a.workers)
     summary = translate_summary(a.model, per_work, items, replies)
+    if a.bleurt:
+        summary |= metrics.bleurt([r.answer for r in replies], [i["english"] for i in items], a.bleurt)
     ids = [i["id"] for i in items]
+    whole = a.per_work is None if a.dataset == "mitrasamgraha" else _is_frozen_verses(ids)
+    example = [{"sanskrit": "{shot_sanskrit}", "english": "{shot_english}"}] if a.shots else []
     _save(
-        f"translate_{a.model}",
+        name,
         summary,
         item_ids=ids,
-        prompt=translate.prompt("{sanskrit}"),
+        prompt=translate.prompt("{sanskrit}", example),
         request=params(model, TRANSLATE_TOKENS),
-        full=_is_frozen_verses(ids),
-        corpus=a.corpus,
+        # another pair set is another experiment under the same name
+        full=whole and (not a.shots or a.pairs == mitrasamgraha.PAIRS),
+        corpus=a.corpus if a.dataset == "corpus" else None,
+        extra=extra,
         rows=[{"id": i["id"], "work": i["work"], "hyp": r.answer, "status": r.status} for i, r in zip(items, replies)],
     )
-    print(json.dumps({k: summary[k] for k in ("chrf++", "chrf", "n")}), a.model)
+    print(json.dumps({k: summary[k] for k in ("chrf++", "chrf", "bleurt", "n") if k in summary}), a.model)
 
 
 def _save_comparison(name, a, out, ids):
@@ -290,7 +345,16 @@ def main():
     t.add_argument("--works", nargs="*")
     t.add_argument("--per-work", type=int, help="score a fresh sample instead of manifest.json")
     t.add_argument("--workers", type=int, default=8)
+    t.add_argument("--dataset", choices=["corpus", "mitrasamgraha"], default="corpus", help="mitrasamgraha is its test split")
+    t.add_argument("--shots", type=int, default=0, help=f"retrieved examples per verse, e.g. {retrieval.SHOTS}")
+    t.add_argument("--pairs", type=Path, default=mitrasamgraha.PAIRS, help="directory of Sanskrit<TAB>English .tsv files")
+    t.add_argument("--bleurt", type=Path, help="BLEURT checkpoint directory; adds its mean score")
     t.set_defaults(fn=run_translate)
+    b = sub.add_parser("sandhi-byt5")
+    b.add_argument("--data", type=Path, default=DEFAULT_SANDHIKOSH)
+    b.add_argument("--per-tag", type=int, help="score a fresh sample instead of manifest.json")
+    b.add_argument("--batch-size", type=int, default=16)
+    b.set_defaults(fn=run_sandhi_byt5)
     r = sub.add_parser("report")
     r.add_argument("models", nargs="+", choices=models.names())
     r.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
