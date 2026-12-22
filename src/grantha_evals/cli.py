@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import byt5, judge, manifest, metrics, mitrasamgraha, models, report, retrieval, sandhi, similarity, translate
+from . import byt5, estimate, judge, manifest, metrics, mitrasamgraha, models, report, retrieval, sandhi, similarity, translate
 from .client import Reply, complete, lookup, params, tally
 from .models import ROOT
 
@@ -24,6 +24,15 @@ JUDGE_MODES = (("without_commentary", False), ("with_commentary", True))
 def _map(fn, xs, workers):
     with ThreadPoolExecutor(workers) as ex:
         return list(ex.map(fn, xs))
+
+
+def _run(model, fn, xs, workers, default=8):
+    """`_map` with `model`'s concurrency, reporting the wall time a serverless endpoint may have billed."""
+    start = monotonic()
+    out = _map(fn, xs, workers or model.workers or default)
+    if model.serverless:
+        print(f"{model.name}: {len(xs)} items in {monotonic() - start:.0f}s, compare with the RunPod billing page", file=sys.stderr)
+    return out
 
 
 def _scored(summary):
@@ -144,7 +153,7 @@ def run_sandhi(a):
     def one(item):
         return sandhi_row(item, complete(model, sandhi.prompt(demos, item.word), max_tokens=SANDHI_TOKENS))
 
-    rows = _map(one, test, a.workers)
+    rows = _run(model, one, test, a.workers)
     summary = sandhi_summary(a.model, manifest.PER_TAG if a.per_tag is None else a.per_tag, rows)
     _save(f"sandhi_{a.model}", summary, **_sandhi_provenance(data, demos, test), request=params(model, SANDHI_TOKENS), rows=rows)
     print(json.dumps(summary["all"]), a.model)
@@ -222,7 +231,7 @@ def run_translate(a):
         item, examples = job
         return complete(model, translate.prompt(item["sanskrit"], examples), max_tokens=TRANSLATE_TOKENS)
 
-    replies = _map(one, list(zip(items, shots)), a.workers)
+    replies = _run(model, one, list(zip(items, shots)), a.workers)
     summary = translate_summary(a.model, per_work, items, replies)
     if a.bleurt:
         summary |= metrics.bleurt([r.answer for r in replies], [i["english"] for i in items], a.bleurt)
@@ -280,7 +289,7 @@ def run_judge(a):
     key = json.loads((a.items / "test_key.json").read_text())
     out = {"model": a.model}
     for mode, flag in JUDGE_MODES:
-        rows = _map(lambda it: judge.run(model, it, flag), items, a.workers)
+        rows = _run(model, lambda it: judge.run(model, it, flag), items, a.workers, default=2)
         out[mode] = {**judge.planted_check(rows, key), **tally(r["status"] for r in rows)}
         (OUT / "raw").mkdir(parents=True, exist_ok=True)
         (OUT / "raw" / f"judge_{a.model}_{mode}.json").write_text(json.dumps(rows, ensure_ascii=False))
@@ -299,11 +308,11 @@ def run_judge_candidates(a):
         cand = cm.name
         # the second run translates and judges everything afresh, to measure the noise floor
         for repeat, scores in enumerate((judged, again)):
-            replies = _map(lambda it: complete(cm, translate.prompt(it["sanskrit"]), max_tokens=CANDIDATE_TOKENS, repeat=repeat), items, a.workers)
+            replies = _run(cm, lambda it: complete(cm, translate.prompt(it["sanskrit"]), max_tokens=CANDIDATE_TOKENS, repeat=repeat), items, a.workers, default=2)
             if not repeat:
                 translations[cand] = tally(r.status for r in replies)
             for mode, flag in JUDGE_MODES:
-                scores[cand, mode] = _map(lambda p: judge.run(judge_model, {**p[0], "english": p[1].answer, "translation_status": p[1].status}, flag, repeat), list(zip(items, replies)), a.workers)
+                scores[cand, mode] = _run(judge_model, lambda p: judge.run(judge_model, {**p[0], "english": p[1].answer, "translation_status": p[1].status}, flag, repeat), list(zip(items, replies)), a.workers, default=2)
     out = {"judge": a.judge, "n": len(items)}
     for cand in a.candidates:
         out[cand] = {"translations": translations[cand]}
@@ -325,6 +334,34 @@ def run_judge_candidates(a):
     )
 
 
+def _workload(a):
+    """(prompt characters, output tokens) per request of one full run."""
+    if a.eval == "sandhi":
+        demos, test = manifest.sandhi_items(sandhi.load(a.data))
+        return [(len(sandhi.prompt(demos, i.word)[0]["content"]), SANDHI_TOKENS / 2) for i in test]
+    items = mitrasamgraha.load(mitrasamgraha.TEST) if a.eval == "mitrasamgraha" else manifest.translate_items(a.corpus)
+    # the reply is taken to be about as long as the reference
+    return [(len(translate.prompt(i["sanskrit"])[0]["content"]), len(i["english"]) / estimate.CHARS_PER_TOKEN) for i in items]
+
+
+def run_estimate(a):
+    requests = _workload(a)
+    chars = sum(c for c, _ in requests)
+    for name in a.models:
+        m = models.entry(name)
+        if "usd_per_hour" not in m:
+            print(f"{name}: not a rented GPU, no estimate")
+            continue
+        out = sum(t + m.get("reasoning_tokens", 0) for _, t in requests)
+        speed = a.tps or m["tokens_per_second"]
+        low, high = (estimate.seconds(chars, out, s, m["load_seconds"], m["idle_seconds"]) for s in (speed, speed / 3))
+        print(
+            f"{name}: {len(requests)} requests on {m['gpu']} at ${m['usd_per_hour']}/h: "
+            f"{low / 60:.0f} min ${estimate.usd(low, m['usd_per_hour']):.2f} at {speed:.0f} tok/s, "
+            f"{high / 60:.0f} min ${estimate.usd(high, m['usd_per_hour']):.2f} at a third of that"
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(prog="grantha-evals")
     sub = ap.add_subparsers(required=True)
@@ -332,7 +369,7 @@ def main():
     s.add_argument("model", choices=models.names())
     s.add_argument("--data", type=Path, default=DEFAULT_SANDHIKOSH)
     s.add_argument("--per-tag", type=int, help="score a fresh sample instead of manifest.json")
-    s.add_argument("--workers", type=int, default=8)
+    s.add_argument("--workers", type=int, help="requests in flight; default from models.toml, else 8")
     s.set_defaults(fn=run_sandhi)
     sr = sub.add_parser("sandhi-report")
     sr.add_argument("models", nargs="+", choices=models.names())
@@ -344,7 +381,7 @@ def main():
     t.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
     t.add_argument("--works", nargs="*")
     t.add_argument("--per-work", type=int, help="score a fresh sample instead of manifest.json")
-    t.add_argument("--workers", type=int, default=8)
+    t.add_argument("--workers", type=int, help="requests in flight; default from models.toml, else 8")
     t.add_argument("--dataset", choices=["corpus", "mitrasamgraha"], default="corpus", help="mitrasamgraha is its test split")
     t.add_argument("--shots", type=int, default=0, help=f"retrieved examples per verse, e.g. {retrieval.SHOTS}")
     t.add_argument("--pairs", type=Path, default=mitrasamgraha.PAIRS, help="directory of Sanskrit<TAB>English .tsv files")
@@ -368,19 +405,26 @@ def main():
     j = sub.add_parser("judge")
     j.add_argument("model", choices=models.names())
     j.add_argument("--items", type=Path, default=ROOT.parent / "judge")
-    j.add_argument("--workers", type=int, default=2)
+    j.add_argument("--workers", type=int, help="requests in flight; default from models.toml, else 2")
     j.set_defaults(fn=run_judge)
     c = sub.add_parser("judge-candidates")
     c.add_argument("judge", choices=models.names())
     c.add_argument("candidates", nargs="+", choices=models.names())
     c.add_argument("--n", type=int, default=CANDIDATE_ITEMS)
     c.add_argument("--items", type=Path, default=ROOT.parent / "judge")
-    c.add_argument("--workers", type=int, default=2)
+    c.add_argument("--workers", type=int, help="requests in flight; default from models.toml, else 2")
     c.set_defaults(fn=run_judge_candidates)
     g = sub.add_parser("progress")
     g.add_argument("models", nargs="+", choices=models.names())
     g.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
     g.add_argument("--per-work", type=int)
     g.set_defaults(fn=run_progress)
+    e = sub.add_parser("estimate", help="GPU cost of a full run on a rented endpoint; sends nothing")
+    e.add_argument("models", nargs="+", choices=models.names())
+    e.add_argument("--eval", choices=["translate", "sandhi", "mitrasamgraha"], default="translate")
+    e.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    e.add_argument("--data", type=Path, default=DEFAULT_SANDHIKOSH)
+    e.add_argument("--tps", type=float, help="measured output tokens per second, instead of the guess in models.toml")
+    e.set_defaults(fn=run_estimate)
     a = ap.parse_args()
     a.fn(a)
