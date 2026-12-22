@@ -89,11 +89,29 @@ def _lcp(a, b):
 
 
 def cuts(word, parts):
+    """Surface offsets of the junctions, ported from `junctions` in the tokenizer's tools/align.py.
+
+    Sandhi can turn the next part's initial independent vowel into a matra, so each part is realigned
+    after skipping up to 2 of its leading letters and up to 3 surface letters."""
+    parts = list(parts)
     pos, out = 0, set()
-    for c in parts[:-1]:
-        pos += _lcp(word[pos:], c)
-        if 0 < pos < len(word):
-            out.add(pos)
+    for i in range(len(parts) - 1):
+        # read through `parts`: the previous step may have stripped this part's initial
+        j = pos + _lcp(word[pos:], parts[i])
+        n = parts[i + 1]
+        best = (0, 0, 0)
+        for d in range(4):
+            for s in range(min(3, len(n))):
+                m = _lcp(word[j + d :], n[s:])
+                if m > best[0]:
+                    best = (m, d, s)
+        m, d, s = best
+        if m < min(2, max(len(n) - s, 1)):
+            d, s = 0, 0
+        parts[i + 1] = n[s:]
+        if 0 < j < len(word):
+            out.add(j)
+        pos = j + d
     return out
 
 
