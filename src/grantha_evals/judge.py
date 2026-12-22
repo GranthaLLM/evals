@@ -33,10 +33,13 @@ def parse(reply):
     if not m:
         return None
     try:
-        errors = json.loads(m.group(0)).get("errors", [])
-    except json.JSONDecodeError:
+        errors = json.loads(m.group(0))["errors"]
+        out = [{**e, "severity": e["severity"].strip().lower()} for e in errors]
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
         return None
-    return [e for e in errors if isinstance(e, dict) and e.get("severity") in WEIGHTS]
+    if not isinstance(errors, list) or any(e["severity"] not in WEIGHTS for e in out):
+        return None
+    return out
 
 
 def penalty(errors):
