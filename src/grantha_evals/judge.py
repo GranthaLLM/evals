@@ -66,6 +66,22 @@ def planted_check(rows, key):
     }
 
 
+def compare(rows_by_candidate):
+    """Mean penalty per candidate over only the items the judge parsed for every candidate."""
+    parsed = [{r["id"] for r in rows if r["penalty"] is not None} for rows in rows_by_candidate.values()]
+    common = set.intersection(*parsed)
+    out = {}
+    for cand, rows in rows_by_candidate.items():
+        pens = [r["penalty"] for r in rows if r["id"] in common]
+        out[cand] = {
+            "mean_penalty": round(sum(pens) / len(pens), 2) if pens else None,
+            "scored": len(pens),
+            "unparsed": sum(r["penalty"] is None for r in rows),
+            "per_item": {r["id"]: r["penalty"] for r in rows},
+        }
+    return out
+
+
 def candidate_items(pilot, n, seed=0):
     """Pilot sutras that carry commentary and a short enough source to translate in one call."""
     import random

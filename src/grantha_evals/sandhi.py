@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import bootstrap
+
 SHEETS = [
     ("Astaadhyaayii Corpus.xls", None, "ashtadhyayi"),
     ("Bhagvad_Gita Corpus.xls", None, "gita"),
@@ -128,19 +130,40 @@ def score_one(item, pred):
     }
 
 
+def _prf(rows):
+    tp, fp, fn = (sum(r[k] for r in rows) for k in ("tp", "fp", "fn"))
+    p, r = tp / max(tp + fp, 1), tp / max(tp + fn, 1)
+    return p, r, 2 * p * r / max(p + r, 1e-9)
+
+
+def _exact(rows):
+    return sum(r["exact"] for r in rows) / len(rows)
+
+
 def aggregate(rows):
-    def f1(rs):
-        tp, fp, fn = (sum(r[k] for r in rs) for k in ("tp", "fp", "fn"))
-        p, r = tp / max(tp + fp, 1), tp / max(tp + fn, 1)
-        return {
-            "n": len(rs),
-            "exact": round(sum(r["exact"] for r in rs) / len(rs), 4),
-            "precision": round(p, 4),
-            "recall": round(r, 4),
-            "f1": round(2 * p * r / max(p + r, 1e-9), 4),
-        }
+    def summary(rs):
+        p, r, f1 = _prf(rs)
+        return {"n": len(rs), "exact": round(_exact(rs), 4), "precision": round(p, 4), "recall": round(r, 4), "f1": round(f1, 4)}
 
     by = defaultdict(list)
     for r in rows:
         by[r["tag"]].append(r)
-    return {"all": f1(rows), **{t: f1(v) for t, v in sorted(by.items())}}
+    return {"all": summary(rows), **{t: summary(v) for t, v in sorted(by.items())}}
+
+
+def compare(items, preds):
+    """Boundary F1 and exact match per model over `items` with paired differences, next to never splitting.
+
+    The clusters are the SandhiKosh sheets (tags), since its rows carry no finer source."""
+    groups = [i.tag for i in items]
+    measures = {"f1": lambda rs: _prf(rs)[2], "exact": _exact}
+
+    def intervals(by_model):
+        rows = {m: [score_one(i, p) for i, p in zip(items, ps)] for m, ps in by_model.items()}
+        return {
+            key: bootstrap.compare({m: lambda idx, rs=rs, measure=measure: measure([rs[i] for i in idx]) for m, rs in rows.items()}, groups, key=key, cluster="tag", digits=4)
+            for key, measure in measures.items()
+        }
+
+    baseline = intervals({"no-split": [(i.word,) for i in items]})
+    return {"n": len(items), "models": {m: {} for m in preds}, **intervals(preds), "baselines": {"no-split": {k: v["models"]["no-split"] for k, v in baseline.items()}}}
