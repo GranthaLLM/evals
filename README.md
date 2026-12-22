@@ -26,6 +26,10 @@ Reports give paired 95% bootstrap intervals both by item and by cluster (the wor
 
 Sandhi needs SandhiKosh (research use only, not redistributed here): `--data` defaults to `../tokenizer/data/SandhiKosh`. Translation reads `../corpus` by default. Summaries land in `results/` with a `.meta.json` next to each, per-item outputs in `results/raw/` (ignored).
 
+## Rented GPUs
+
+The `-runpod` entries in `models.toml` run open models on RunPod serverless vLLM: setup, commands and cost in [docs/runpod.md](docs/runpod.md).
+
 ## Optional arms
 
 Third-party data and checkpoints go to `downloads/` (ignored). Nothing from it belongs in a commit.
